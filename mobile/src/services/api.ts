@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-export const SERVER_URL = 'http://192.168.15.13:3000';
+export const SERVER_URL = 'https://oranz.onrender.com';
 
 const TOKEN_KEY = 'oranz:token';
 const USER_KEY = 'oranz:user';
