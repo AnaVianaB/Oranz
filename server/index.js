@@ -3,9 +3,13 @@ const express = require('express');
 const http = require('http');
 const cors = require('cors');
 const { Server } = require('socket.io');
+const mongoose = require('mongoose');
+const authRoutes = require('./routes/auth');
 
 const app = express();
 app.use(cors());
+app.use(express.json());
+app.use('/auth', authRoutes);
 app.get('/', (req, res) => res.send('Watch Party API online'));
 
 const server = http.createServer(app);
@@ -87,4 +91,13 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`Servidor rodando na porta ${PORT}`));
+
+mongoose
+  .connect(process.env.MONGODB_URI)
+  .then(() => {
+    console.log('MongoDB conectado');
+    server.listen(PORT, () => console.log(`Servidor rodando na porta ${PORT}`));
+  })
+  .catch((err) => {
+    console.error('Erro ao conectar no MongoDB:', err.message);
+  });
