@@ -2,8 +2,9 @@ require('dotenv').config();
 const express = require('express');
 const http = require('http');
 const cors = require('cors');
-const { Server } = require('socket.io');
+const jwt = require('jsonwebtoken');
 const mongoose = require('mongoose');
+const { Server } = require('socket.io');
 const authRoutes = require('./routes/auth');
 
 const app = express();
@@ -15,6 +16,19 @@ app.get('/', (req, res) => res.send('Watch Party API online'));
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 
+// só conecta quem enviar um token válido
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) return next(new Error('Não autenticado'));
+  try {
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    socket.data.user = { id: payload.id, name: payload.name };
+    next();
+  } catch {
+    next(new Error('Token inválido'));
+  }
+});
+
 // estado de cada sala em memória
 const rooms = {};
 
@@ -24,7 +38,7 @@ function currentTime(state) {
 }
 
 io.on('connection', (socket) => {
-  socket.on('room:join', ({ roomId, user }) => {
+  socket.on('room:join', ({ roomId }) => {
     socket.join(roomId);
     socket.data.roomId = roomId;
 
@@ -48,12 +62,17 @@ io.on('connection', (socket) => {
 
     socket.to(roomId).emit('chat:message', {
       system: true,
-      text: `${user} entrou na sala`,
+      text: `${socket.data.user.name} entrou na sala`,
     });
   });
 
-  socket.on('chat:message', ({ roomId, user, text }) => {
-    io.to(roomId).emit('chat:message', { user, text, at: Date.now() });
+  socket.on('chat:message', ({ roomId, text }) => {
+    if (!socket.rooms.has(roomId)) return;
+    io.to(roomId).emit('chat:message', {
+      user: socket.data.user.name,
+      text,
+      at: Date.now(),
+    });
   });
 
   // só o host atualiza o player

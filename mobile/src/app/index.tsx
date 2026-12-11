@@ -8,11 +8,20 @@ import {
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import YoutubePlayer, { YoutubeIframeRef } from 'react-native-youtube-iframe';
 import { io, Socket } from 'socket.io-client';
-
-const SERVER_URL = 'http://192.168.15.13:3000';
+import {
+  SERVER_URL,
+  Session,
+  login,
+  register,
+  saveSession,
+  loadSession,
+  clearSession,
+} from '../services/api';
 
 type Msg = { id: string; user?: string; text: string; system?: boolean };
 
@@ -22,12 +31,23 @@ function extractVideoId(input: string): string | null {
 }
 
 export default function HomeScreen() {
-  const [user, setUser] = useState('');
+  const [booting, setBooting] = useState(true);
+  const [session, setSession] = useState<Session | null>(null);
+
+  // formulário de login e cadastro
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  // sala
   const [roomId, setRoomId] = useState('');
   const [joined, setJoined] = useState(false);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [text, setText] = useState('');
 
+  // player
   const [isHost, setIsHost] = useState(false);
   const [videoId, setVideoId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -40,6 +60,13 @@ export default function HomeScreen() {
 
   const room = roomId.trim().toUpperCase();
 
+  // recupera o login salvo no celular
+  useEffect(() => {
+    loadSession()
+      .then((s) => setSession(s))
+      .finally(() => setBooting(false));
+  }, []);
+
   useEffect(() => {
     readyRef.current = false;
   }, [videoId]);
@@ -49,6 +76,41 @@ export default function HomeScreen() {
       socketRef.current?.disconnect();
     };
   }, []);
+
+  async function handleAuth() {
+    if (loading) return;
+    setLoading(true);
+    try {
+      const data =
+        mode === 'login'
+          ? await login(email.trim(), password)
+          : await register(name.trim(), email.trim(), password);
+      await saveSession(data);
+      setSession(data);
+      setPassword('');
+    } catch (err) {
+      Alert.alert('Ops', err instanceof Error ? err.message : 'Erro inesperado.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function leaveRoom() {
+    socketRef.current?.disconnect();
+    socketRef.current = null;
+    setJoined(false);
+    setMessages([]);
+    setVideoId(null);
+    setPlaying(false);
+    setIsHost(false);
+    setLink('');
+  }
+
+  async function logout() {
+    leaveRoom();
+    await clearSession();
+    setSession(null);
+  }
 
   async function applySync(s: {
     videoId?: string | null;
@@ -68,12 +130,21 @@ export default function HomeScreen() {
   }
 
   function joinRoom() {
-    if (!user.trim() || !room) return;
-    const socket = io(SERVER_URL);
+    if (!session || !room) return;
+    const socket = io(SERVER_URL, { auth: { token: session.token } });
     socketRef.current = socket;
 
     socket.on('connect', () => {
-      socket.emit('room:join', { roomId: room, user: user.trim() });
+      socket.emit('room:join', { roomId: room });
+    });
+
+    socket.on('connect_error', (err) => {
+      Alert.alert('Não foi possível entrar', err.message);
+      if (err.message === 'Token inválido') {
+        logout();
+      } else {
+        leaveRoom();
+      }
     });
 
     socket.on('room:state', (s) => {
@@ -99,11 +170,7 @@ export default function HomeScreen() {
 
   function sendMessage() {
     if (!text.trim()) return;
-    socketRef.current?.emit('chat:message', {
-      roomId: room,
-      user: user.trim(),
-      text: text.trim(),
-    });
+    socketRef.current?.emit('chat:message', { roomId: room, text: text.trim() });
     setText('');
   }
 
@@ -140,16 +207,71 @@ export default function HomeScreen() {
     playerRef.current?.seekTo(targetTimeRef.current, true);
   }
 
+  // 1) carregando o login salvo
+  if (booting) {
+    return (
+      <View style={[styles.container, styles.center]}>
+        <ActivityIndicator size="large" />
+      </View>
+    );
+  }
+
+  // 2) login e cadastro
+  if (!session) {
+    return (
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <Text style={styles.title}>Oranz</Text>
+        <Text style={styles.subtitle}>
+          {mode === 'login' ? 'Entre na sua conta' : 'Crie sua conta'}
+        </Text>
+
+        {mode === 'register' && (
+          <TextInput
+            style={styles.input}
+            placeholder="Seu nome"
+            value={name}
+            onChangeText={setName}
+          />
+        )}
+        <TextInput
+          style={styles.input}
+          placeholder="E-mail"
+          autoCapitalize="none"
+          keyboardType="email-address"
+          value={email}
+          onChangeText={setEmail}
+        />
+        <TextInput
+          style={styles.input}
+          placeholder="Senha (mínimo 6 caracteres)"
+          secureTextEntry
+          value={password}
+          onChangeText={setPassword}
+        />
+
+        <Button
+          title={loading ? 'Aguarde...' : mode === 'login' ? 'Entrar' : 'Cadastrar'}
+          onPress={handleAuth}
+          disabled={loading}
+        />
+        <View style={{ height: 12 }} />
+        <Button
+          title={mode === 'login' ? 'Não tenho conta' : 'Já tenho conta'}
+          color="#666"
+          onPress={() => setMode(mode === 'login' ? 'register' : 'login')}
+        />
+      </KeyboardAvoidingView>
+    );
+  }
+
+  // 3) escolher a sala
   if (!joined) {
     return (
       <View style={styles.container}>
-        <Text style={styles.title}>Oranz</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="Seu nome"
-          value={user}
-          onChangeText={setUser}
-        />
+        <Text style={styles.title}>Olá, {session.user.name}</Text>
         <TextInput
           style={styles.input}
           placeholder="Código da sala (ex: ABX92K)"
@@ -158,18 +280,24 @@ export default function HomeScreen() {
           onChangeText={setRoomId}
         />
         <Button title="Entrar na sala" onPress={joinRoom} />
+        <View style={{ height: 12 }} />
+        <Button title="Sair da conta" color="#666" onPress={logout} />
       </View>
     );
   }
 
+  // 4) dentro da sala
   return (
     <KeyboardAvoidingView
       style={styles.container}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <Text style={styles.title}>
-        Sala {room} {isHost ? '(você é o host)' : ''}
-      </Text>
+      <View style={styles.headerRow}>
+        <Text style={[styles.title, { flex: 1, marginBottom: 0 }]}>
+          Sala {room} {isHost ? '(host)' : ''}
+        </Text>
+        <Button title="Sair" color="#666" onPress={leaveRoom} />
+      </View>
 
       {isHost && (
         <View style={styles.row}>
@@ -226,7 +354,9 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, padding: 20, paddingTop: 60, backgroundColor: '#fff' },
+  center: { justifyContent: 'center', alignItems: 'center' },
   title: { fontSize: 22, fontWeight: 'bold', marginBottom: 12 },
+  subtitle: { fontSize: 16, color: '#666', marginBottom: 16 },
   input: {
     borderWidth: 1,
     borderColor: '#ccc',
@@ -234,6 +364,7 @@ const styles = StyleSheet.create({
     padding: 10,
     marginBottom: 12,
   },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
   row: { flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: 8 },
   msg: { paddingVertical: 4, fontSize: 16 },
   system: { paddingVertical: 4, fontSize: 14, color: '#888', fontStyle: 'italic' },
